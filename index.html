@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>서울 아파트 전고점 대비 호가 하락</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen">
+  <div class="max-w-4xl mx-auto px-4 py-6">
+    <header class="mb-5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h1 class="text-xl font-bold tracking-tight">📉 전고점 대비 호가 하락</h1>
+        <span id="updatedBadge" class="text-xs bg-slate-200 text-slate-700 px-2.5 py-1 rounded-full">불러오는 중...</span>
+      </div>
+      <p class="text-xs text-slate-500 mt-1">data.json 자동 연동 · 매물번호(articleNo) 기반 바로가기</p>
+    </header>
+
+    <section class="grid grid-cols-3 gap-2.5 mb-5">
+      <div class="bg-white rounded-xl p-3 border border-slate-200">
+        <div class="text-[11px] text-slate-500">조회 단지</div>
+        <div id="kpiCount" class="text-lg font-bold mt-0.5">0건</div>
+      </div>
+      <div class="bg-white rounded-xl p-3 border border-slate-200">
+        <div class="text-[11px] text-slate-500">최대 하락률</div>
+        <div id="kpiMaxDrop" class="text-lg font-bold text-rose-600 mt-0.5">0%</div>
+      </div>
+      <div class="bg-white rounded-xl p-3 border border-slate-200">
+        <div class="text-[11px] text-slate-500">평균 하락률</div>
+        <div id="kpiAvgDrop" class="text-lg font-bold text-blue-600 mt-0.5">0%</div>
+      </div>
+    </section>
+
+    <section class="flex flex-wrap gap-2 mb-4">
+      <input id="searchInput" type="text" placeholder="자치구, 동, 단지명 검색"
+        class="flex-1 min-w-[180px] text-sm px-3 py-2 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500" />
+      <select id="sortSelect" class="text-sm px-3 py-2 rounded-lg border border-slate-300 bg-white">
+        <option value="dropRate">하락률 높은순</option>
+        <option value="dropAmt">하락액 큰순</option>
+        <option value="currentPrice">호가 낮은순</option>
+      </select>
+    </section>
+
+    <main id="list" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></main>
+    <p id="emptyMsg" class="hidden text-center text-sm text-slate-500 py-10">조건에 맞는 단지가 없습니다.</p>
+  </div>
+
+  <script>
+    let allItems = [];
+    const NAVER_HOST = "new.land.naver.com";
+
+    function buildLink(item) {
+      if (item.articleUrl && item.articleUrl.trim()) {
+        return { url: item.articleUrl.trim(), label: "매물 상세 ↗", badge: "직접 링크" };
+      }
+      if (item.complexNo && item.articleNo) {
+        return {
+          url: `https://${NAVER_HOST}/complexes/${encodeURIComponent(item.complexNo)}?articleNo=${encodeURIComponent(item.articleNo)}`,
+          label: "매물 상세 ↗",
+          badge: `매물 #${item.articleNo}`
+        };
+      }
+      if (item.complexNo) {
+        return {
+          url: `https://${NAVER_HOST}/complexes/${encodeURIComponent(item.complexNo)}`,
+          label: "단지 보기 ↗",
+          badge: `단지 #${item.complexNo}`
+        };
+      }
+      const q = `${item.gu || ""} ${item.name || ""}`.trim();
+      return {
+        url: `https://${NAVER_HOST}/search?sk=${encodeURIComponent(q)}`,
+        label: "네이버 검색 ↗",
+        badge: "링크 정보 없음"
+      };
+    }
+
+    function calcStats(item) {
+      const peak = Number(item.peakPrice) || 0;
+      const cur = Number(item.currentPrice) || 0;
+      const dropAmt = peak - cur;
+      const dropRate = peak > 0 ? (dropAmt / peak) * 100 : 0;
+      return { dropAmt, dropRate };
+    }
+
+    function render() {
+      const q = document.getElementById("searchInput").value.trim().toLowerCase();
+      const sort = document.getElementById("sortSelect").value;
+
+      let filtered = allItems.map(it => ({ ...it, ...calcStats(it) })).filter(it => {
+        const hay = `${it.gu} ${it.dong} ${it.name}`.toLowerCase();
+        return !q || hay.includes(q);
+      });
+
+      filtered.sort((a, b) => {
+        if (sort === "dropAmt") return b.dropAmt - a.dropAmt;
+        if (sort === "currentPrice") return a.currentPrice - b.currentPrice;
+        return b.dropRate - a.dropRate;
+      });
+
+      document.getElementById("kpiCount").textContent = `${filtered.length}건`;
+      if (filtered.length > 0) {
+        const maxDrop = Math.max(...filtered.map(x => x.dropRate));
+        const avgDrop = filtered.reduce((s, x) => s + x.dropRate, 0) / filtered.length;
+        document.getElementById("kpiMaxDrop").textContent = `-${maxDrop.toFixed(1)}%`;
+        document.getElementById("kpiAvgDrop").textContent = `-${avgDrop.toFixed(1)}%`;
+      } else {
+        document.getElementById("kpiMaxDrop").textContent = "0%";
+        document.getElementById("kpiAvgDrop").textContent = "0%";
+      }
+
+      const listEl = document.getElementById("list");
+      const emptyEl = document.getElementById("emptyMsg");
+      if (filtered.length === 0) {
+        listEl.innerHTML = "";
+        emptyEl.classList.remove("hidden");
+        return;
+      }
+      emptyEl.classList.add("hidden");
+
+      listEl.innerHTML = filtered.map(it => {
+        const link = buildLink(it);
+        return `
+          <article class="bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col justify-between gap-3">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <span class="text-xs font-medium text-slate-500">${it.gu} ${it.dong} · ${it.areaPyeong}평</span>
+                <span class="text-[10px] px-2 py-0.5 rounded bg-slate-100 text-slate-600">${link.badge}</span>
+              </div>
+              <h2 class="text-base font-bold leading-snug">${it.name}</h2>
+              <div class="mt-2 flex items-baseline gap-2">
+                <span class="text-lg font-extrabold text-slate-900">${it.currentPrice}억</span>
+                <span class="text-xs font-semibold text-rose-600">-${it.dropRate.toFixed(1)}% (-${it.dropAmt.toFixed(2)}억)</span>
+              </div>
+              <div class="text-[11px] text-slate-400 mt-0.5">전고점 ${it.peakPrice}억</div>
+            </div>
+            <a href="${link.url}" target="_blank" rel="noopener noreferrer"
+              class="w-full text-center text-xs font-semibold py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition">
+              ${link.label}
+            </a>
+          </article>
+        `;
+      }).join("");
+    }
+
+    async function init() {
+      try {
+        const res = await fetch(`./data.json?t=${Date.now()}`);
+        allItems = await res.json();
+        const latest = allItems[0]?.updatedAt || "날짜 없음";
+        document.getElementById("updatedBadge").textContent = `${latest} 기준`;
+        render();
+      } catch (e) {
+        document.getElementById("updatedBadge").textContent = "data.json 로드 실패";
+        console.error(e);
+      }
+    }
+
+    document.getElementById("searchInput").addEventListener("input", render);
+    document.getElementById("sortSelect").addEventListener("change", render);
+    init();
+  </script>
+</body>
+</html>
