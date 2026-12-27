@@ -24,6 +24,8 @@ jobs:
         run: pip install requests
 
       - name: Run collector
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
         run: python collect.py
 
       - name: Commit and push data.json
