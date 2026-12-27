@@ -22,18 +22,63 @@ KST = timezone(timedelta(hours=9))
 NOW = datetime.now(KST)
 TODAY = NOW.strftime("%Y-%m-%d")
 
-# 조회할 관심 단지 목록
-# 주요 자치구 코드: 강동구 11740 / 중랑구 11260 / 송파구 11710 / 강남구 11680 / 마포구 11440 / 노원구 11350
+# 테스트할 4개 단지 목록 (전용면적 48~69㎡ = 20평대)
 TARGET_COMPLEXES = [
     {
-        "gu": "강동구",
-        "dong": "천호동",
-        "lawd_cd": "11740",
-        "name": "천호삼성",
-        "area_min": 58,
-        "area_max": 61,
+        "gu": "성남시 중원구",
+        "dong": "중앙동",
+        "lawd_cd": "41133",
+        "displayName": "단대오거리역 롯데캐슬",
+        "dong_keyword": "중앙",
+        "name_keyword": "롯데캐슬",
+        "area_min": 48,
+        "area_max": 69,
         "areaType": "20평대",
-        "areaPyeong": 24,
+        "peakPrice": 0,
+        "complexNo": "",
+        "articleNo": "",
+        "articleUrl": ""
+    },
+    {
+        "gu": "동대문구",
+        "dong": "제기동",
+        "lawd_cd": "11230",
+        "displayName": "고려대역 제기 한신",
+        "dong_keyword": "제기",
+        "name_keyword": "한신",
+        "area_min": 48,
+        "area_max": 69,
+        "areaType": "20평대",
+        "peakPrice": 0,
+        "complexNo": "",
+        "articleNo": "",
+        "articleUrl": ""
+    },
+    {
+        "gu": "용인시 수지구",
+        "dong": "죽전동",
+        "lawd_cd": "41465",
+        "displayName": "죽전역 동성 2차",
+        "dong_keyword": "죽전",
+        "name_keyword": "동성",
+        "area_min": 48,
+        "area_max": 69,
+        "areaType": "20평대",
+        "peakPrice": 0,
+        "complexNo": "",
+        "articleNo": "",
+        "articleUrl": ""
+    },
+    {
+        "gu": "하남시",
+        "dong": "신장동",
+        "lawd_cd": "41450",
+        "displayName": "하남시청역 에코타운1단지",
+        "dong_keyword": "신장",
+        "name_keyword": "에코타운",
+        "area_min": 48,
+        "area_max": 69,
+        "areaType": "20평대",
         "peakPrice": 0,
         "complexNo": "",
         "articleNo": "",
@@ -43,7 +88,7 @@ TARGET_COMPLEXES = [
 
 
 def fetch_trades(lawd_cd: str, deal_ymd: str):
-    """특정 자치구(lawd_cd)의 해당 월(YYYYMM) 아파트 매매 실거래가 조회 (재시도 포함)"""
+    """특정 지역(lawd_cd)의 해당 월(YYYYMM) 아파트 매매 실거래가 조회"""
     params = {
         "serviceKey": API_KEY,
         "LAWD_CD": lawd_cd,
@@ -63,13 +108,13 @@ def fetch_trades(lawd_cd: str, deal_ymd: str):
                 break
             except Exception as e:
                 last_err = e
-                print(f"[재시도 {attempt}/3] {deal_ymd} 요청 실패 ({url}): {e}")
+                print(f"[재시도 {attempt}/3] {lawd_cd} {deal_ymd} 실패: {e}")
                 time.sleep(2 * attempt)
         if res is not None and res.ok:
             break
 
     if res is None or not res.ok:
-        raise RuntimeError(f"{deal_ymd} 조회 최종 실패: {last_err}")
+        raise RuntimeError(f"{lawd_cd} {deal_ymd} 조회 최종 실패: {last_err}")
 
     root = ET.fromstring(res.text)
     result_code = root.findtext(".//resultCode")
@@ -124,44 +169,45 @@ def collect_data():
         all_trades = []
         for ym in months:
             all_trades.extend(fetch_trades(code, ym))
-            time.sleep(0.5)
+            time.sleep(0.4)
         cache[code] = all_trades
-                found = sorted({
-            (t["umd_nm"], t["apt_nm"], t["area"])
-            for t in all_trades
-            if "천호" in t["umd_nm"] and "삼성" in t["apt_nm"]
-        })
-        print(f"[단지명 확인] {found}")
+        print(f"[LAWD_CD {code}] 최근 {len(months)}개월 거래 {len(all_trades)}건 수집")
 
     results = []
     for target in TARGET_COMPLEXES:
+        pool = cache.get(target["lawd_cd"], [])
         matched = [
-            t for t in cache.get(target["lawd_cd"], [])
-            if target["name"] in t["apt_nm"]
+            t for t in pool
+            if target["dong_keyword"] in t["umd_nm"]
+            and target["name_keyword"] in t["apt_nm"]
             and target["area_min"] <= t["area"] <= target["area_max"]
         ]
         matched.sort(key=lambda x: x["date"], reverse=True)
 
+        # 로그에서 실제 단지명과 20평대 전용면적 확인용
+        found = sorted({(t["umd_nm"], t["apt_nm"], t["area"]) for t in matched})
+        print(f"[매칭 확인] {target['displayName']} (20평대) -> {len(matched)}건 / 목록: {found[:10]}")
+
         if not matched:
-            print(f"[경고] 매칭 거래 없음: {target['name']}")
             continue
 
-        latest_price = matched[0]["price_eok"]
+        latest = matched[0]
         peak_price = target["peakPrice"] or max(t["price_eok"] for t in matched)
+        pyeong = round(latest["area"] / 2.48)
 
         results.append({
             "gu": target["gu"],
-            "dong": target["dong"],
-            "name": f"{target['name']} (실거래 기준)",
+            "dong": latest["umd_nm"],
+            "name": f"{latest['apt_nm']} (실거래)",
             "areaType": target["areaType"],
-            "areaPyeong": target["areaPyeong"],
+            "areaPyeong": pyeong,
             "peakPrice": peak_price,
-            "currentPrice": latest_price,
-            "recent3mPrice": latest_price,
+            "currentPrice": latest["price_eok"],
+            "recent3mPrice": latest["price_eok"],
             "complexNo": target["complexNo"],
             "articleNo": target["articleNo"],
             "articleUrl": target["articleUrl"],
-            "updatedAt": f"{TODAY} (최근 거래 {matched[0]['date']})",
+            "updatedAt": f"{TODAY} (최근 거래 {latest['date']})",
         })
 
     return results
