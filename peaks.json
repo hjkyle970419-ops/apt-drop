@@ -1,0 +1,22 @@
+{
+  "seongnam_jungang_lottecastle": {
+    "peakPrice": 11.55,
+    "peakDate": "2026-07-28",
+    "aptName": "롯데캐슬"
+  },
+  "dongdaemun_jegi_hanshin": {
+    "peakPrice": 11.6,
+    "peakDate": "2026-11-14",
+    "aptName": "한신아파트"
+  },
+  "yongin_jukjeon_dongsung2": {
+    "peakPrice": 10.45,
+    "peakDate": "2026-12-04",
+    "aptName": "현암마을동성2차"
+  },
+  "hanam_sinjang_ecotown1": {
+    "peakPrice": 9.8,
+    "peakDate": "2026-10-08",
+    "aptName": "에코타운(A블럭)"
+  }
+}

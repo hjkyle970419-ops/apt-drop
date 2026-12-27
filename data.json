@@ -11,7 +11,7 @@
     "complexNo": "",
     "articleNo": "",
     "articleUrl": "",
-    "updatedAt": "2026-12-27 (최근 거래 2026-11-06)"
+    "updatedAt": "2026-12-27 (최근 2026-11-06 / 최고 2026-07-28)"
   },
   {
     "gu": "동대문구",
@@ -25,21 +25,21 @@
     "complexNo": "",
     "articleNo": "",
     "articleUrl": "",
-    "updatedAt": "2026-12-27 (최근 거래 2026-12-03)"
+    "updatedAt": "2026-12-27 (최근 2026-12-03 / 최고 2026-11-14)"
   },
   {
     "gu": "용인시 수지구",
     "dong": "죽전동",
-    "name": "동성1차 (실거래)",
+    "name": "현암마을동성2차 (실거래)",
     "areaType": "20평대",
     "areaPyeong": 24,
     "peakPrice": 10.45,
-    "currentPrice": 10.0,
-    "recent3mPrice": 10.0,
+    "currentPrice": 10.45,
+    "recent3mPrice": 10.45,
     "complexNo": "",
     "articleNo": "",
     "articleUrl": "",
-    "updatedAt": "2026-12-27 (최근 거래 2026-12-17)"
+    "updatedAt": "2026-12-27 (최근 2026-12-04 / 최고 2026-12-04)"
   },
   {
     "gu": "하남시",
@@ -53,6 +53,6 @@
     "complexNo": "",
     "articleNo": "",
     "articleUrl": "",
-    "updatedAt": "2026-12-27 (최근 거래 2026-11-27)"
+    "updatedAt": "2026-12-27 (최근 2026-11-27 / 최고 2026-10-08)"
   }
 ]
