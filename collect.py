@@ -1,39 +1,49 @@
 import json
 import os
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 import requests
 
 DATA_FILE = "data.json"
 API_KEY = os.environ.get("DATA_GO_KR_KEY", "").strip()
-API_URL = "https://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade"
+API_URLS = [
+    "https://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade",
+    "http://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade",
+]
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "application/xml,text/xml;q=0.9,*/*;q=0.8",
+    "Connection": "close",
+}
 
 KST = timezone(timedelta(hours=9))
 NOW = datetime.now(KST)
 TODAY = NOW.strftime("%Y-%m-%d")
 
-# 조회할 관심 단지 목록 (법정동코드 5자리, 단지명, 전용면적 범위 등)
+# 조회할 관심 단지 목록
 # 주요 자치구 코드: 강동구 11740 / 중랑구 11260 / 송파구 11710 / 강남구 11680 / 마포구 11440 / 노원구 11350
 TARGET_COMPLEXES = [
     {
         "gu": "강동구",
         "dong": "천호동",
         "lawd_cd": "11740",
-        "name": "천호삼성",       # 국토부 실거래가 aptNm에 포함되는 키워드
+        "name": "천호삼성",
         "area_min": 58,
         "area_max": 61,
         "areaType": "20평대",
         "areaPyeong": 24,
-        "peakPrice": 0,           # API로 최근 기간 내 최고가를 계산 (0이면 자동 계산)
-        "complexNo": "",          # 네이버 부동산 단지번호 (알면 입력)
-        "articleNo": "",          # 네이버 부동산 매물번호 (알면 입력)
+        "peakPrice": 0,
+        "complexNo": "",
+        "articleNo": "",
         "articleUrl": ""
     },
 ]
 
 
 def fetch_trades(lawd_cd: str, deal_ymd: str):
-    """특정 자치구(lawd_cd)의 해당 월(YYYYMM) 아파트 매매 실거래가 조회"""
+    """특정 자치구(lawd_cd)의 해당 월(YYYYMM) 아파트 매매 실거래가 조회 (재시도 포함)"""
     params = {
         "serviceKey": API_KEY,
         "LAWD_CD": lawd_cd,
@@ -41,8 +51,25 @@ def fetch_trades(lawd_cd: str, deal_ymd: str):
         "numOfRows": 1000,
         "pageNo": 1,
     }
-    res = requests.get(API_URL, params=params, timeout=15)
-    res.raise_for_status()
+
+    last_err = None
+    res = None
+
+    for url in API_URLS:
+        for attempt in range(1, 4):
+            try:
+                res = requests.get(url, params=params, headers=HEADERS, timeout=20)
+                res.raise_for_status()
+                break
+            except Exception as e:
+                last_err = e
+                print(f"[재시도 {attempt}/3] {deal_ymd} 요청 실패 ({url}): {e}")
+                time.sleep(2 * attempt)
+        if res is not None and res.ok:
+            break
+
+    if res is None or not res.ok:
+        raise RuntimeError(f"{deal_ymd} 조회 최종 실패: {last_err}")
 
     root = ET.fromstring(res.text)
     result_code = root.findtext(".//resultCode")
@@ -66,7 +93,7 @@ def fetch_trades(lawd_cd: str, deal_ymd: str):
         trades.append({
             "apt_nm": apt_nm,
             "umd_nm": umd_nm,
-            "price_eok": round(int(amt_str) / 10000, 2),  # 만원 -> 억원 변환
+            "price_eok": round(int(amt_str) / 10000, 2),
             "area": float(area_str),
             "date": f"{y}-{m}-{d}",
         })
@@ -74,7 +101,6 @@ def fetch_trades(lawd_cd: str, deal_ymd: str):
 
 
 def get_recent_months(count=12):
-    """이번 달부터 과거 count개월의 YYYYMM 리스트 반환"""
     months = []
     y, m = NOW.year, NOW.month
     for _ in range(count):
@@ -90,7 +116,6 @@ def collect_data():
     if not API_KEY:
         raise RuntimeError("DATA_GO_KR_KEY 환경변수가 설정되지 않았습니다. GitHub Secrets를 확인하세요.")
 
-    # 중복 호출 방지를 위해 자치구별로 1번씩만 조회 (최근 12개월)
     months = get_recent_months(12)
     lawd_codes = sorted({c["lawd_cd"] for c in TARGET_COMPLEXES})
     cache = {}
@@ -99,6 +124,7 @@ def collect_data():
         all_trades = []
         for ym in months:
             all_trades.extend(fetch_trades(code, ym))
+            time.sleep(0.5)
         cache[code] = all_trades
         print(f"[LAWD_CD {code}] 최근 {len(months)}개월 거래 {len(all_trades)}건 수집")
 
