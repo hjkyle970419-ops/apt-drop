@@ -2,6 +2,7 @@ import json
 import os
 import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 import requests
 
@@ -9,8 +10,8 @@ DATA_FILE = "data.json"
 PEAKS_FILE = "peaks.json"
 API_KEY = os.environ.get("DATA_GO_KR_KEY", "").strip()
 API_URLS = [
-    "https://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade",
     "http://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade",
+    "https://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade",
 ]
 
 HEADERS = {
@@ -23,8 +24,6 @@ KST = timezone(timedelta(hours=9))
 NOW = datetime.now(KST)
 TODAY = NOW.strftime("%Y-%m-%d")
 
-# 관심 단지 목록 (전용면적 48~69㎡ = 20평대)
-# complexNo: 네이버 부동산 단지번호를 1회만 입력해 두면 해당 단지 최저가순 매물 목록으로 바로 이동합니다.
 TARGET_COMPLEXES = [
     {
         "id": "seongnam_jungang_lottecastle",
@@ -97,7 +96,7 @@ def save_peaks(peaks: dict):
 
 
 def fetch_trades(lawd_cd: str, deal_ymd: str):
-    """특정 지역(lawd_cd)의 해당 월(YYYYMM) 아파트 매매 실거래가 조회"""
+    """특정 지역(lawd_cd)의 해당 월(YYYYMM) 아파트 매매 실거래가 조회 (고속 재시도)"""
     params = {
         "serviceKey": API_KEY,
         "LAWD_CD": lawd_cd,
@@ -106,30 +105,31 @@ def fetch_trades(lawd_cd: str, deal_ymd: str):
         "pageNo": 1,
     }
 
-    last_err = None
     res = None
+    last_err = None
 
     for url in API_URLS:
-        for attempt in range(1, 4):
+        for attempt in range(1, 3):
             try:
-                res = requests.get(url, params=params, headers=HEADERS, timeout=20)
+                res = requests.get(url, params=params, headers=HEADERS, timeout=10)
                 res.raise_for_status()
                 break
             except Exception as e:
                 last_err = e
-                print(f"[재시도 {attempt}/3] {lawd_cd} {deal_ymd} 실패: {e}")
-                time.sleep(1.5 * attempt)
+                time.sleep(0.5)
         if res is not None and res.ok:
             break
 
     if res is None or not res.ok:
-        raise RuntimeError(f"{lawd_cd} {deal_ymd} 조회 최종 실패: {last_err}")
+        print(f"[건너뜀] {lawd_cd} {deal_ymd} 실패: {last_err}")
+        return []
 
     root = ET.fromstring(res.text)
     result_code = root.findtext(".//resultCode")
     if result_code and result_code not in ("00", "000"):
         msg = root.findtext(".//resultMsg") or "알 수 없는 오류"
-        raise RuntimeError(f"API 오류 ({result_code}): {msg}")
+        print(f"[API 오류] {lawd_cd} {deal_ymd} ({result_code}): {msg}")
+        return []
 
     trades = []
     for item in root.findall(".//item"):
@@ -152,6 +152,15 @@ def fetch_trades(lawd_cd: str, deal_ymd: str):
             "date": f"{y}-{m}-{d}",
         })
     return trades
+
+
+def fetch_region_months(lawd_cd: str, months: list[str]):
+    all_trades = []
+    for i, ym in enumerate(months, 1):
+        all_trades.extend(fetch_trades(lawd_cd, ym))
+        if i % 12 == 0:
+            print(f"[진행] LAWD_CD {lawd_cd}: {i}/{len(months)}개월 완료")
+    return lawd_cd, all_trades
 
 
 def get_months_since(start_year: int, start_month: int = 1):
@@ -202,20 +211,20 @@ def collect_data():
     peaks = load_peaks()
     peaks_changed = False
 
-    # peaks.json에 없는 단지는 최초 1회 2020년 1월부터 역대 최고가 수집
+    # 1) peaks.json에 없는 단지는 최초 1회 병렬로 2020년~현재 최고가 조회
     missing_targets = [t for t in TARGET_COMPLEXES if t["id"] not in peaks]
     if missing_targets:
-        print(f"[초기화] 역대 최고가 미등록 단지 {len(missing_targets)}개 -> 2020년~현재 전체 조회 시작")
+        print(f"[초기화] 역대 최고가 미등록 단지 {len(missing_targets)}개 -> 2020년~현재 병렬 조회 시작")
         all_months = get_months_since(2020, 1)
         hist_codes = sorted({t["lawd_cd"] for t in missing_targets})
         hist_cache = {}
-        for code in hist_codes:
-            code_trades = []
-            for ym in all_months:
-                code_trades.extend(fetch_trades(code, ym))
-                time.sleep(0.15)
-            hist_cache[code] = code_trades
-            print(f"[초기화 완료] LAWD_CD {code}: 총 {len(code_trades)}건 수집")
+
+        with ThreadPoolExecutor(max_workers=len(hist_codes)) as executor:
+            futures = [executor.submit(fetch_region_months, code, all_months) for code in hist_codes]
+            for fut in as_completed(futures):
+                code, trades = fut.result()
+                hist_cache[code] = trades
+                print(f"[초기화 완료] LAWD_CD {code}: 총 {len(trades)}건 수집")
 
         for target in missing_targets:
             matched = match_trades(hist_cache.get(target["lawd_cd"], []), target)
@@ -231,18 +240,17 @@ def collect_data():
             else:
                 print(f"[초기화 경고] 매칭 거래 없음: {target['displayName']}")
 
-    # 평소 실행: 최근 6개월만 빠르게 조회해 최신 실거래가 반영 + 신고가 갱신
+    # 2) 평소 실행: 최근 6개월만 병렬 조회
     recent_months = get_recent_months(6)
     lawd_codes = sorted({c["lawd_cd"] for c in TARGET_COMPLEXES})
     cache = {}
 
-    for code in lawd_codes:
-        all_trades = []
-        for ym in recent_months:
-            all_trades.extend(fetch_trades(code, ym))
-            time.sleep(0.3)
-        cache[code] = all_trades
-        print(f"[LAWD_CD {code}] 최근 {len(recent_months)}개월 거래 {len(all_trades)}건 수집")
+    with ThreadPoolExecutor(max_workers=len(lawd_codes)) as executor:
+        futures = [executor.submit(fetch_region_months, code, recent_months) for code in lawd_codes]
+        for fut in as_completed(futures):
+            code, trades = fut.result()
+            cache[code] = trades
+            print(f"[최근 조회 완료] LAWD_CD {code}: {len(trades)}건 수집")
 
     results = []
     for target in TARGET_COMPLEXES:
@@ -260,7 +268,6 @@ def collect_data():
         peak_price = saved_peak.get("peakPrice", 0)
         peak_date = saved_peak.get("peakDate", "")
 
-        # 신고가 갱신 시 peaks.json 자동 업데이트
         if recent_peak["price_eok"] > peak_price:
             peak_price = recent_peak["price_eok"]
             peak_date = recent_peak["date"]
