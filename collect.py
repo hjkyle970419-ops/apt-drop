@@ -126,7 +126,12 @@ def collect_data():
             all_trades.extend(fetch_trades(code, ym))
             time.sleep(0.5)
         cache[code] = all_trades
-        print(f"[LAWD_CD {code}] 최근 {len(months)}개월 거래 {len(all_trades)}건 수집")
+                found = sorted({
+            (t["umd_nm"], t["apt_nm"], t["area"])
+            for t in all_trades
+            if "천호" in t["umd_nm"] and "삼성" in t["apt_nm"]
+        })
+        print(f"[단지명 확인] {found}")
 
     results = []
     for target in TARGET_COMPLEXES:
