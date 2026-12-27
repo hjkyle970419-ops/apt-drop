@@ -1,16 +1,58 @@
 [
   {
-    "gu": "강동구",
-    "dong": "천호동",
-    "name": "샘플 단지 (교체 필요)",
-    "areaType": "30평대",
-    "areaPyeong": 34,
-    "peakPrice": 12.5,
-    "currentPrice": 10.8,
-    "recent3mPrice": 11.2,
+    "gu": "성남시 중원구",
+    "dong": "중앙동",
+    "name": "롯데캐슬 (실거래)",
+    "areaType": "20평대",
+    "areaPyeong": 24,
+    "peakPrice": 11.55,
+    "currentPrice": 11.1,
+    "recent3mPrice": 11.1,
     "complexNo": "",
     "articleNo": "",
     "articleUrl": "",
-    "updatedAt": "2026-12-27"
+    "updatedAt": "2026-12-27 (최근 거래 2026-11-06)"
+  },
+  {
+    "gu": "동대문구",
+    "dong": "제기동",
+    "name": "한신아파트 (실거래)",
+    "areaType": "20평대",
+    "areaPyeong": 24,
+    "peakPrice": 11.6,
+    "currentPrice": 11.25,
+    "recent3mPrice": 11.25,
+    "complexNo": "",
+    "articleNo": "",
+    "articleUrl": "",
+    "updatedAt": "2026-12-27 (최근 거래 2026-12-03)"
+  },
+  {
+    "gu": "용인시 수지구",
+    "dong": "죽전동",
+    "name": "동성1차 (실거래)",
+    "areaType": "20평대",
+    "areaPyeong": 24,
+    "peakPrice": 10.45,
+    "currentPrice": 10.0,
+    "recent3mPrice": 10.0,
+    "complexNo": "",
+    "articleNo": "",
+    "articleUrl": "",
+    "updatedAt": "2026-12-27 (최근 거래 2026-12-17)"
+  },
+  {
+    "gu": "하남시",
+    "dong": "신장동",
+    "name": "에코타운(A블럭) (실거래)",
+    "areaType": "20평대",
+    "areaPyeong": 23,
+    "peakPrice": 9.8,
+    "currentPrice": 9.65,
+    "recent3mPrice": 9.65,
+    "complexNo": "",
+    "articleNo": "",
+    "articleUrl": "",
+    "updatedAt": "2026-12-27 (최근 거래 2026-11-27)"
   }
 ]
