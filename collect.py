@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 DATA_FILE = "data.json"
+PEAKS_FILE = "peaks.json"
 API_KEY = os.environ.get("DATA_GO_KR_KEY", "").strip()
 API_URLS = [
     "https://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade",
@@ -22,9 +23,11 @@ KST = timezone(timedelta(hours=9))
 NOW = datetime.now(KST)
 TODAY = NOW.strftime("%Y-%m-%d")
 
-# 테스트할 4개 단지 목록 (전용면적 48~69㎡ = 20평대)
+# 관심 단지 목록 (전용면적 48~69㎡ = 20평대)
+# complexNo: 네이버 부동산 단지번호를 1회만 입력해 두면 해당 단지 최저가순 매물 목록으로 바로 이동합니다.
 TARGET_COMPLEXES = [
     {
+        "id": "seongnam_jungang_lottecastle",
         "gu": "성남시 중원구",
         "dong": "중앙동",
         "lawd_cd": "41133",
@@ -34,12 +37,10 @@ TARGET_COMPLEXES = [
         "area_min": 48,
         "area_max": 69,
         "areaType": "20평대",
-        "peakPrice": 0,
         "complexNo": "",
-        "articleNo": "",
-        "articleUrl": ""
     },
     {
+        "id": "dongdaemun_jegi_hanshin",
         "gu": "동대문구",
         "dong": "제기동",
         "lawd_cd": "11230",
@@ -49,27 +50,23 @@ TARGET_COMPLEXES = [
         "area_min": 48,
         "area_max": 69,
         "areaType": "20평대",
-        "peakPrice": 0,
         "complexNo": "",
-        "articleNo": "",
-        "articleUrl": ""
     },
     {
+        "id": "yongin_jukjeon_dongsung2",
         "gu": "용인시 수지구",
         "dong": "죽전동",
         "lawd_cd": "41465",
         "displayName": "죽전역 동성 2차",
         "dong_keyword": "죽전",
-        "name_keyword": "동성",
+        "name_keyword": "동성2",
         "area_min": 48,
         "area_max": 69,
         "areaType": "20평대",
-        "peakPrice": 0,
         "complexNo": "",
-        "articleNo": "",
-        "articleUrl": ""
     },
     {
+        "id": "hanam_sinjang_ecotown1",
         "gu": "하남시",
         "dong": "신장동",
         "lawd_cd": "41450",
@@ -79,12 +76,24 @@ TARGET_COMPLEXES = [
         "area_min": 48,
         "area_max": 69,
         "areaType": "20평대",
-        "peakPrice": 0,
         "complexNo": "",
-        "articleNo": "",
-        "articleUrl": ""
     },
 ]
+
+
+def load_peaks():
+    if os.path.exists(PEAKS_FILE):
+        try:
+            with open(PEAKS_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+def save_peaks(peaks: dict):
+    with open(PEAKS_FILE, "w", encoding="utf-8") as f:
+        json.dump(peaks, f, ensure_ascii=False, indent=2)
 
 
 def fetch_trades(lawd_cd: str, deal_ymd: str):
@@ -109,7 +118,7 @@ def fetch_trades(lawd_cd: str, deal_ymd: str):
             except Exception as e:
                 last_err = e
                 print(f"[재시도 {attempt}/3] {lawd_cd} {deal_ymd} 실패: {e}")
-                time.sleep(2 * attempt)
+                time.sleep(1.5 * attempt)
         if res is not None and res.ok:
             break
 
@@ -145,7 +154,19 @@ def fetch_trades(lawd_cd: str, deal_ymd: str):
     return trades
 
 
-def get_recent_months(count=12):
+def get_months_since(start_year: int, start_month: int = 1):
+    months = []
+    y, m = start_year, start_month
+    while (y, m) <= (NOW.year, NOW.month):
+        months.append(f"{y}{m:02d}")
+        m += 1
+        if m > 12:
+            m = 1
+            y += 1
+    return months
+
+
+def get_recent_months(count=6):
     months = []
     y, m = NOW.year, NOW.month
     for _ in range(count):
@@ -157,34 +178,75 @@ def get_recent_months(count=12):
     return months
 
 
+def match_trades(pool, target):
+    matched = [
+        t for t in pool
+        if target["dong_keyword"] in t["umd_nm"]
+        and target["name_keyword"] in t["apt_nm"]
+        and target["area_min"] <= t["area"] <= target["area_max"]
+    ]
+    matched.sort(key=lambda x: x["date"], reverse=True)
+    return matched
+
+
+def build_naver_url(complex_no: str) -> str:
+    if not complex_no:
+        return ""
+    return f"https://new.land.naver.com/complexes/{complex_no}?a=APT&e=RETAIL&tradeType=A1"
+
+
 def collect_data():
     if not API_KEY:
         raise RuntimeError("DATA_GO_KR_KEY 환경변수가 설정되지 않았습니다. GitHub Secrets를 확인하세요.")
 
-    months = get_recent_months(12)
+    peaks = load_peaks()
+    peaks_changed = False
+
+    # peaks.json에 없는 단지는 최초 1회 2020년 1월부터 역대 최고가 수집
+    missing_targets = [t for t in TARGET_COMPLEXES if t["id"] not in peaks]
+    if missing_targets:
+        print(f"[초기화] 역대 최고가 미등록 단지 {len(missing_targets)}개 -> 2020년~현재 전체 조회 시작")
+        all_months = get_months_since(2020, 1)
+        hist_codes = sorted({t["lawd_cd"] for t in missing_targets})
+        hist_cache = {}
+        for code in hist_codes:
+            code_trades = []
+            for ym in all_months:
+                code_trades.extend(fetch_trades(code, ym))
+                time.sleep(0.15)
+            hist_cache[code] = code_trades
+            print(f"[초기화 완료] LAWD_CD {code}: 총 {len(code_trades)}건 수집")
+
+        for target in missing_targets:
+            matched = match_trades(hist_cache.get(target["lawd_cd"], []), target)
+            if matched:
+                peak_item = max(matched, key=lambda x: x["price_eok"])
+                peaks[target["id"]] = {
+                    "peakPrice": peak_item["price_eok"],
+                    "peakDate": peak_item["date"],
+                    "aptName": peak_item["apt_nm"],
+                }
+                peaks_changed = True
+                print(f"[역대 최고가 등록] {target['displayName']}: {peak_item['price_eok']}억 ({peak_item['date']})")
+            else:
+                print(f"[초기화 경고] 매칭 거래 없음: {target['displayName']}")
+
+    # 평소 실행: 최근 6개월만 빠르게 조회해 최신 실거래가 반영 + 신고가 갱신
+    recent_months = get_recent_months(6)
     lawd_codes = sorted({c["lawd_cd"] for c in TARGET_COMPLEXES})
     cache = {}
 
     for code in lawd_codes:
         all_trades = []
-        for ym in months:
+        for ym in recent_months:
             all_trades.extend(fetch_trades(code, ym))
-            time.sleep(0.4)
+            time.sleep(0.3)
         cache[code] = all_trades
-        print(f"[LAWD_CD {code}] 최근 {len(months)}개월 거래 {len(all_trades)}건 수집")
+        print(f"[LAWD_CD {code}] 최근 {len(recent_months)}개월 거래 {len(all_trades)}건 수집")
 
     results = []
     for target in TARGET_COMPLEXES:
-        pool = cache.get(target["lawd_cd"], [])
-        matched = [
-            t for t in pool
-            if target["dong_keyword"] in t["umd_nm"]
-            and target["name_keyword"] in t["apt_nm"]
-            and target["area_min"] <= t["area"] <= target["area_max"]
-        ]
-        matched.sort(key=lambda x: x["date"], reverse=True)
-
-        # 로그에서 실제 단지명과 20평대 전용면적 확인용
+        matched = match_trades(cache.get(target["lawd_cd"], []), target)
         found = sorted({(t["umd_nm"], t["apt_nm"], t["area"]) for t in matched})
         print(f"[매칭 확인] {target['displayName']} (20평대) -> {len(matched)}건 / 목록: {found[:10]}")
 
@@ -192,8 +254,26 @@ def collect_data():
             continue
 
         latest = matched[0]
-        peak_price = target["peakPrice"] or max(t["price_eok"] for t in matched)
+        recent_peak = max(matched, key=lambda x: x["price_eok"])
+
+        saved_peak = peaks.get(target["id"], {})
+        peak_price = saved_peak.get("peakPrice", 0)
+        peak_date = saved_peak.get("peakDate", "")
+
+        # 신고가 갱신 시 peaks.json 자동 업데이트
+        if recent_peak["price_eok"] > peak_price:
+            peak_price = recent_peak["price_eok"]
+            peak_date = recent_peak["date"]
+            peaks[target["id"]] = {
+                "peakPrice": peak_price,
+                "peakDate": peak_date,
+                "aptName": recent_peak["apt_nm"],
+            }
+            peaks_changed = True
+            print(f"[신고가 갱신] {target['displayName']}: {peak_price}억 ({peak_date})")
+
         pyeong = round(latest["area"] / 2.48)
+        complex_no = target.get("complexNo", "").strip()
 
         results.append({
             "gu": target["gu"],
@@ -204,11 +284,15 @@ def collect_data():
             "peakPrice": peak_price,
             "currentPrice": latest["price_eok"],
             "recent3mPrice": latest["price_eok"],
-            "complexNo": target["complexNo"],
-            "articleNo": target["articleNo"],
-            "articleUrl": target["articleUrl"],
-            "updatedAt": f"{TODAY} (최근 거래 {latest['date']})",
+            "complexNo": complex_no,
+            "articleNo": "",
+            "articleUrl": build_naver_url(complex_no),
+            "updatedAt": f"{TODAY} (최근 {latest['date']} / 최고 {peak_date})",
         })
+
+    if peaks_changed:
+        save_peaks(peaks)
+        print(f"[저장 완료] {PEAKS_FILE}")
 
     return results
 
