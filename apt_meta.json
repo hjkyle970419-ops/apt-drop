@@ -263,5 +263,10 @@
     "kaptCode": "A10026501",
     "kaptName": "미사강변 동일하이빌",
     "households": 655
+  },
+  "11740_암사동_한강현대": {
+    "kaptCode": "A13471501",
+    "kaptName": "암사한강현대",
+    "households": 417
   }
 }
