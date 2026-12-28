@@ -25,7 +25,7 @@ APT_LIST_URLS = [
     "http://apis.data.go.kr/1613000/AptListService4/getSigunguAptList4",
 ]
 
-# 3) 공동주택 기본정보 API (kaptCode -> kaptdaCnt 세대수)
+# 3) 공동주택 기본정보 API (kaptCode -> hoCnt / kaptdaCnt 세대수)
 APT_INFO_URLS = [
     "https://apis.data.go.kr/1613000/AptBasisInfoServiceV6/getAphusBassInfoV6",
     "http://apis.data.go.kr/1613000/AptBasisInfoServiceV6/getAphusBassInfoV6",
@@ -88,13 +88,23 @@ def make_complex_id(lawd_cd: str, umd_nm: str, apt_nm: str) -> str:
     return f"{lawd_cd}_{umd_nm}_{apt_nm}".replace(" ", "")
 
 
-def normalize_name(name: str) -> str:
+def normalize_name(name: str, dong: str = "") -> str:
     """실거래가 단지명과 공동주택 단지명 매칭을 위한 정규화"""
     s = (name or "").lower()
     s = re.sub(r"\([^)]*\)", "", s)       # 괄호 내용 제거
+    s = s.replace("엔에이치에프", "").replace("nhf", "")
+    s = s.replace("e-편한세상", "e편한세상")
     s = s.replace("아파트", "")
     s = re.sub(r"[^가-힣a-z0-9]", "", s)  # 공백·특수문자 제거
+    d = re.sub(r"[^가-힣a-z0-9]", "", (dong or "").lower())
+    if d and s.startswith(d) and len(s) > len(d):
+        s = s[len(d):]
     return s
+
+
+def extract_numbers(name: str) -> list[str]:
+    """단지명 내 차수/단지 번호 추출 (예: 2단지 vs 3단지 오매칭 방지)"""
+    return re.findall(r"\d+", name or "")
 
 
 def build_naver_url(complex_no: str) -> str:
@@ -103,7 +113,7 @@ def build_naver_url(complex_no: str) -> str:
     return f"https://fin.land.naver.com/complexes/{complex_no}?tab=article&articleSortingType=PRICE_ASC"
 
 
-def fetch_xml_with_fallback(urls: list[str], params: dict, timeout: int = 10):
+def fetch_xml_with_fallback(urls: list[str], params: dict, timeout: int = 15):
     """JSON/XML 응답을 지원하는 공공데이터 API 호출"""
     last_err = None
     for url in urls:
@@ -126,7 +136,7 @@ def fetch_xml_with_fallback(urls: list[str], params: dict, timeout: int = 10):
 
 
 def fetch_trades(lawd_cd: str, deal_ymd: str):
-    """특정 지역(lawd_cd)의 해당 월(YYYYMM) 아파트 매매 실거래가 조회"""
+    """특정 지역(lawd_cd)의 해당 월(YYYYMM) 아파트 매매 실거래가 조회 (취소/직거래 제외)"""
     params = {
         "serviceKey": API_KEY,
         "LAWD_CD": lawd_cd,
@@ -134,7 +144,7 @@ def fetch_trades(lawd_cd: str, deal_ymd: str):
         "numOfRows": 1000,
         "pageNo": 1,
     }
-    res = fetch_xml_with_fallback(TRADE_API_URLS, params, timeout=10)
+    res = fetch_xml_with_fallback(TRADE_API_URLS, params, timeout=15)
     if res is None:
         print(f"[건너뜀] 실거래가 {lawd_cd} {deal_ymd} 실패")
         return []
@@ -148,6 +158,12 @@ def fetch_trades(lawd_cd: str, deal_ymd: str):
 
     trades = []
     for item in root.findall(".//item"):
+        # 해제(취소) 거래 및 직거래 제외
+        cdeal_type = (item.findtext("cdealType") or "").strip()
+        dealing_gbn = (item.findtext("dealingGbn") or "").strip()
+        if cdeal_type == "O" or dealing_gbn == "직거래":
+            continue
+
         apt_nm = (item.findtext("aptNm") or "").strip()
         umd_nm = (item.findtext("umdNm") or "").strip()
         amt_str = (item.findtext("dealAmount") or "").replace(",", "").strip()
@@ -190,7 +206,7 @@ def fetch_apt_list_for_region(lawd_cd: str):
             "numOfRows": 100,
             "pageNo": page,
         }
-        res = fetch_xml_with_fallback(APT_LIST_URLS, params, timeout=10)
+        res = fetch_xml_with_fallback(APT_LIST_URLS, params, timeout=15)
         if res is None:
             print(f"[공동주택 목록 경고] {lawd_cd} 조회 실패 (활용신청 서비스 버전을 확인하세요)")
             break
@@ -246,35 +262,47 @@ def fetch_apt_list_for_region(lawd_cd: str):
     return lawd_cd, items
 
 
+def _to_int(val) -> int:
+    try:
+        n = int(float(str(val).strip()))
+        return n if n > 0 else 0
+    except (ValueError, TypeError):
+        return 0
+
+
 def fetch_households_by_kapt(kapt_code: str):
-    """kaptCode로 세대수(kaptdaCnt) 조회"""
+    """kaptCode로 세대수 조회 (V6에서 kaptdaCnt가 2배로 나오는 경우를 피해 hoCnt 우선)"""
     params = {
         "serviceKey": API_KEY,
         "kaptCode": kapt_code,
     }
-    res = fetch_xml_with_fallback(APT_INFO_URLS, params, timeout=10)
+    res = fetch_xml_with_fallback(APT_INFO_URLS, params, timeout=15)
     if res is None:
         return 0
 
     text = res.text.strip()
-    val = ""
+    ho_cnt = 0
+    kapt_cnt = 0
+
     if text.startswith("{"):
         try:
             item = res.json().get("response", {}).get("body", {}).get("item", {})
-            val = str(item.get("kaptdaCnt", "")).strip()
+            ho_cnt = _to_int(item.get("hoCnt", 0))
+            kapt_cnt = _to_int(item.get("kaptdaCnt", 0))
         except Exception:
             return 0
     else:
         try:
             root = ET.fromstring(text)
-            val = (root.findtext(".//kaptdaCnt") or "").strip()
+            ho_cnt = _to_int(root.findtext(".//hoCnt") or 0)
+            kapt_cnt = _to_int(root.findtext(".//kaptdaCnt") or 0)
         except Exception:
             return 0
 
-    try:
-        return int(float(val))
-    except (ValueError, TypeError):
-        return 0
+    # hoCnt가 있으면 우선 사용, 없으면 kaptdaCnt 사용
+    if ho_cnt > 0:
+        return ho_cnt
+    return kapt_cnt
 
 
 def resolve_households(candidates: dict, lawd_codes: list[str], gu_map: dict):
@@ -302,27 +330,29 @@ def resolve_households(candidates: dict, lawd_codes: list[str], gu_map: dict):
     for cid in need_cids:
         t0 = candidates[cid][0]
         code = t0["lawd_cd"]
-        target_norm = normalize_name(t0["apt_nm"])
         target_dong = t0["umd_nm"].replace(" ", "")
+        target_norm = normalize_name(t0["apt_nm"], target_dong)
+        target_nums = extract_numbers(target_norm)
 
         best_match = None
         region_items = apt_list_map.get(code, [])
 
         # 1순위: 동 일치 + 정규화 이름 정확히 일치
         for it in region_items:
-            it_norm = normalize_name(it["kaptName"])
             it_dong = it["as3"].replace(" ", "")
+            it_norm = normalize_name(it["kaptName"], it_dong)
             if it_norm == target_norm and (not it_dong or target_dong in it_dong or it_dong in target_dong):
                 best_match = it
                 break
 
-        # 2순위: 동 일치 + 부분 포함
+        # 2순위: 동 일치 + 단지 번호 일치 + 부분 포함
         if not best_match:
             for it in region_items:
-                it_norm = normalize_name(it["kaptName"])
                 it_dong = it["as3"].replace(" ", "")
+                it_norm = normalize_name(it["kaptName"], it_dong)
+                it_nums = extract_numbers(it_norm)
                 if (target_dong in it_dong or it_dong in target_dong) and it_norm and target_norm:
-                    if target_norm in it_norm or it_norm in target_norm:
+                    if target_nums == it_nums and (target_norm in it_norm or it_norm in target_norm):
                         best_match = it
                         break
 
