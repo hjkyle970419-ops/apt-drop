@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import time
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -9,10 +10,27 @@ import requests
 
 DATA_FILE = "data.json"
 PEAKS_FILE = "peaks.json"
+META_FILE = "apt_meta.json"
 API_KEY = os.environ.get("DATA_GO_KR_KEY", "").strip()
-API_URLS = [
+
+# 1) 실거래가 API
+TRADE_API_URLS = [
     "http://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade",
     "https://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade",
+]
+
+# 2) 공동주택 단지목록 API (시군구별 -> kaptCode, kaptName)
+APT_LIST_URLS = [
+    "http://apis.data.go.kr/1613000/AptListService3/getSigunguAptList3",
+    "http://apis.data.go.kr/1613000/AptListService2/getSigunguAptList",
+    "https://apis.data.go.kr/1613000/AptListService3/getSigunguAptList3",
+]
+
+# 3) 공동주택 기본정보 API (kaptCode -> kaptdaCnt 세대수)
+APT_INFO_URLS = [
+    "http://apis.data.go.kr/1613000/AptBasisInfoServiceV4/getAphusBassInfoV4",
+    "http://apis.data.go.kr/1613000/AptBasisInfoServiceV3/getAphusBassInfoV3",
+    "https://apis.data.go.kr/1613000/AptBasisInfoServiceV4/getAphusBassInfoV4",
 ]
 
 HEADERS = {
@@ -37,43 +55,72 @@ TARGET_REGIONS = [
 ]
 
 # 2. 필터 조건
-AREA_MIN = 48.0       # 전용 48㎡ 이상
-AREA_MAX = 69.0       # 전용 69㎡ 이하 (20평대)
-BUILD_YEAR_MIN = 1997 # 1997년 이후 준공
-PRICE_MIN = 9.0       # 최근 거래가 9억 이상
-PRICE_MAX = 12.0      # 최근 거래가 12억 이하
-MIN_TRADES_6M = 2     # 최근 6개월 거래 2건 이상
+AREA_MIN = 48.0               # 전용 48㎡ 이상
+AREA_MAX = 69.0               # 전용 69㎡ 이하 (20평대)
+BUILD_YEAR_MIN = 1997         # 1997년 이후 준공
+PRICE_MIN = 9.0               # 최근 거래가 9억 이상
+PRICE_MAX = 12.0              # 최근 거래가 12억 이하
+MIN_TRADES_6M = 2             # 최근 6개월 거래 2건 이상
+MIN_HOUSEHOLDS = 500          # 500세대 이상
+KEEP_UNKNOWN_HOUSEHOLDS = True  # 세대수 미매칭 단지 일단 표시 여부 (False로 바꾸면 제외)
 PEAK_START_YEAR = 2020
 
-# 3. 알고 있는 네이버 단지번호만 선택적으로 등록 (키: "법정동코드_법정동_단지명")
+# 3. 알고 있는 네이버 단지번호 등록
 NAVER_COMPLEX_MAP = {
     "41465_죽전동_현암마을동성2차": "8174",
 }
 
 
-def load_peaks():
-    if os.path.exists(PEAKS_FILE):
+def load_json(path: str):
+    if os.path.exists(path):
         try:
-            with open(PEAKS_FILE, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             return {}
     return {}
 
 
-def save_peaks(peaks: dict):
-    with open(PEAKS_FILE, "w", encoding="utf-8") as f:
-        json.dump(peaks, f, ensure_ascii=False, indent=2)
+def save_json(path: str, data: dict):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
 
 def make_complex_id(lawd_cd: str, umd_nm: str, apt_nm: str) -> str:
     return f"{lawd_cd}_{umd_nm}_{apt_nm}".replace(" ", "")
 
 
+def normalize_name(name: str) -> str:
+    """실거래가 단지명과 공동주택 단지명 매칭을 위한 정규화"""
+    s = (name or "").lower()
+    s = re.sub(r"\([^)]*\)", "", s)       # 괄호 내용 제거
+    s = s.replace("아파트", "")
+    s = re.sub(r"[^가-힣a-z0-9]", "", s)  # 공백·특수문자 제거
+    return s
+
+
 def build_naver_url(complex_no: str) -> str:
     if not complex_no:
         return ""
     return f"https://fin.land.naver.com/complexes/{complex_no}?tab=article&articleSortingType=PRICE_ASC"
+
+
+def fetch_xml_with_fallback(urls: list[str], params: dict, timeout: int = 10):
+    """JSON/XML 응답을 지원하는 공공데이터 API 호출"""
+    last_err = None
+    for url in urls:
+        for _ in range(2):
+            try:
+                res = requests.get(url, params=params, headers=HEADERS, timeout=timeout)
+                if res.status_code == 404:
+                    last_err = f"404 Not Found ({url})"
+                    break
+                res.raise_for_status()
+                return res
+            except Exception as e:
+                last_err = e
+                time.sleep(0.3)
+    return None
 
 
 def fetch_trades(lawd_cd: str, deal_ymd: str):
@@ -85,24 +132,9 @@ def fetch_trades(lawd_cd: str, deal_ymd: str):
         "numOfRows": 1000,
         "pageNo": 1,
     }
-
-    res = None
-    last_err = None
-
-    for url in API_URLS:
-        for _ in range(2):
-            try:
-                res = requests.get(url, params=params, headers=HEADERS, timeout=10)
-                res.raise_for_status()
-                break
-            except Exception as e:
-                last_err = e
-                time.sleep(0.4)
-        if res is not None and res.ok:
-            break
-
-    if res is None or not res.ok:
-        print(f"[건너뜀] {lawd_cd} {deal_ymd} 실패: {last_err}")
+    res = fetch_xml_with_fallback(TRADE_API_URLS, params, timeout=10)
+    if res is None:
+        print(f"[건너뜀] 실거래가 {lawd_cd} {deal_ymd} 실패")
         return []
 
     root = ET.fromstring(res.text)
@@ -143,6 +175,184 @@ def fetch_trades(lawd_cd: str, deal_ymd: str):
             "date": f"{y}-{m}-{d}",
         })
     return trades
+
+
+def fetch_apt_list_for_region(lawd_cd: str):
+    """시군구 공동주택 단지목록(kaptCode, kaptName) 조회"""
+    items = []
+    page = 1
+    while True:
+        params = {
+            "serviceKey": API_KEY,
+            "sigunguCode": lawd_cd,
+            "numOfRows": 100,
+            "pageNo": page,
+        }
+        res = fetch_xml_with_fallback(APT_LIST_URLS, params, timeout=10)
+        if res is None:
+            print(f"[공동주택 목록 경고] {lawd_cd} 조회 실패 (활용신청 서비스 버전을 확인하세요)")
+            break
+
+        text = res.text.strip()
+        if text.startswith("{"):
+            # JSON 응답 처리
+            try:
+                data = res.json()
+                body = data.get("response", {}).get("body", {})
+                page_items = body.get("items", []) or []
+                total_count = int(body.get("totalCount", 0))
+                if isinstance(page_items, dict):
+                    page_items = page_items.get("item", []) or []
+                if isinstance(page_items, dict):
+                    page_items = [page_items]
+                for it in page_items:
+                    items.append({
+                        "kaptCode": str(it.get("kaptCode", "")).strip(),
+                        "kaptName": str(it.get("kaptName", "")).strip(),
+                        "as3": str(it.get("as3", "")).strip(),
+                    })
+                if len(items) >= total_count or not page_items:
+                    break
+            except Exception as e:
+                print(f"[공동주택 목록 JSON 파싱 오류] {lawd_cd}: {e}")
+                break
+        else:
+            # XML 응답 처리
+            try:
+                root = ET.fromstring(text)
+                result_code = root.findtext(".//resultCode")
+                if result_code and result_code not in ("00", "000"):
+                    msg = root.findtext(".//resultMsg") or "알 수 없는 오류"
+                    print(f"[공동주택 목록 API 오류] {lawd_cd} ({result_code}): {msg}")
+                    break
+                total_str = root.findtext(".//totalCount") or "0"
+                total_count = int(total_str) if total_str.isdigit() else 0
+                xml_items = root.findall(".//item")
+                for it in xml_items:
+                    items.append({
+                        "kaptCode": (it.findtext("kaptCode") or "").strip(),
+                        "kaptName": (it.findtext("kaptName") or "").strip(),
+                        "as3": (it.findtext("as3") or "").strip(),
+                    })
+                if len(items) >= total_count or not xml_items:
+                    break
+            except Exception as e:
+                print(f"[공동주택 목록 XML 파싱 오류] {lawd_cd}: {e}")
+                break
+
+        page += 1
+        if page > 10:
+            break
+    return lawd_cd, items
+
+
+def fetch_households_by_kapt(kapt_code: str):
+    """kaptCode로 세대수(kaptdaCnt) 조회"""
+    params = {
+        "serviceKey": API_KEY,
+        "kaptCode": kapt_code,
+    }
+    res = fetch_xml_with_fallback(APT_INFO_URLS, params, timeout=10)
+    if res is None:
+        return 0
+
+    text = res.text.strip()
+    if text.startswith("{"):
+        try:
+            item = res.json().get("response", {}).get("body", {}).get("item", {})
+            val = str(item.get("kaptdaCnt", "")).strip()
+            return int(val) if val.isdigit() else 0
+        except Exception:
+            return 0
+    else:
+        try:
+            root = ET.fromstring(text)
+            val = (root.findtext(".//kaptdaCnt") or "").strip()
+            return int(val) if val.isdigit() else 0
+        except Exception:
+            return 0
+
+
+def resolve_households(candidates: dict, lawd_codes: list[str], gu_map: dict):
+    """후보 단지들의 세대수를 apt_meta.json 캐시 또는 공동주택 API로 확인"""
+    apt_meta = load_json(META_FILE)
+    meta_changed = False
+
+    # 캐시에 없는 후보가 속한 지역구만 공동주택 목록 조회
+    need_cids = [cid for cid in candidates if cid not in apt_meta]
+    if not need_cids:
+        print("[세대수 확인] 모든 후보 단지가 apt_meta.json 캐시에 있습니다.")
+        return apt_meta
+
+    need_codes = sorted({candidates[cid][0]["lawd_cd"] for cid in need_cids})
+    print(f"[세대수 확인] 신규 후보 {len(need_cids)}개 -> {len(need_codes)}개 지역구 공동주택 목록 조회 시작")
+
+    apt_list_map = {}
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futures = [executor.submit(fetch_apt_list_for_region, code) for code in need_codes]
+        for fut in as_completed(futures):
+            code, items = fut.result()
+            apt_list_map[code] = items
+            print(f"  - {gu_map[code]}({code}) 공동주택 목록: {len(items)}개")
+
+    # 후보 단지와 kaptCode 매칭
+    to_fetch_kapt = {}
+    for cid in need_cids:
+        t0 = candidates[cid][0]
+        code = t0["lawd_cd"]
+        target_norm = normalize_name(t0["apt_nm"])
+        target_dong = t0["umd_nm"].replace(" ", "")
+
+        best_match = None
+        region_items = apt_list_map.get(code, [])
+
+        # 1순위: 동 일치 + 정규화 이름 정확히 일치
+        for it in region_items:
+            it_norm = normalize_name(it["kaptName"])
+            it_dong = it["as3"].replace(" ", "")
+            if it_norm == target_norm and (not it_dong or target_dong in it_dong or it_dong in target_dong):
+                best_match = it
+                break
+
+        # 2순위: 동 일치 + 부분 포함
+        if not best_match:
+            for it in region_items:
+                it_norm = normalize_name(it["kaptName"])
+                it_dong = it["as3"].replace(" ", "")
+                if (target_dong in it_dong or it_dong in target_dong) and it_norm and target_norm:
+                    if target_norm in it_norm or it_norm in target_norm:
+                        best_match = it
+                        break
+
+        if best_match and best_match["kaptCode"]:
+            to_fetch_kapt[cid] = best_match
+        else:
+            print(f"  [세대수 미매칭] {gu_map[code]} {t0['umd_nm']} {t0['apt_nm']}")
+
+    # 매칭된 단지들의 세대수 병렬 조회
+    if to_fetch_kapt:
+        print(f"  -> 매칭 성공 {len(to_fetch_kapt)}개 단지 세대수 조회 중...")
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            future_map = {
+                executor.submit(fetch_households_by_kapt, info["kaptCode"]): (cid, info)
+                for cid, info in to_fetch_kapt.items()
+            }
+            for fut in as_completed(future_map):
+                cid, info = future_map[fut]
+                hh = fut.result()
+                if hh > 0:
+                    apt_meta[cid] = {
+                        "kaptCode": info["kaptCode"],
+                        "kaptName": info["kaptName"],
+                        "households": hh,
+                    }
+                    meta_changed = True
+
+    if meta_changed:
+        save_json(META_FILE, apt_meta)
+        print(f"[저장 완료] {META_FILE} (누적 {len(apt_meta)}개 단지)")
+
+    return apt_meta
 
 
 def fetch_region_months(lawd_cd: str, months: list[str], label: str = ""):
@@ -187,7 +397,7 @@ def collect_data():
     recent_months = get_recent_months(6)
 
     # 1) 최근 6개월 병렬 조회
-    print(f"[1/3] 7개 지역구 최근 6개월 실거래가 조회 시작...")
+    print("[1/4] 7개 지역구 최근 6개월 실거래가 조회 시작...")
     recent_cache = {}
     with ThreadPoolExecutor(max_workers=4) as executor:
         futures = [
@@ -199,7 +409,7 @@ def collect_data():
             recent_cache[code] = trades
             print(f"  - {gu_map[code]}({code}): {len(trades)}건 수집")
 
-    # 2) 조건 필터링 (전용 48~69㎡, 1997년 이후, 최근 거래가 9~12억, 최근 6개월 2건 이상)
+    # 2) 1차 조건 필터링 (전용 48~69㎡, 1997년 이후, 최근 거래가 9~12억, 최근 6개월 2건 이상)
     grouped = defaultdict(list)
     for code, trades in recent_cache.items():
         for t in trades:
@@ -220,16 +430,38 @@ def collect_data():
             continue
         candidates[cid] = trades
 
-    print(f"[2/3] 조건 통과 단지 수: {len(candidates)}개")
+    print(f"[2/4] 1차 조건 통과 단지 수: {len(candidates)}개")
 
-    # 3) peaks.json 연동 (미등록 신규 단지가 속한 지역구만 2020년~현재 조회)
-    peaks = load_peaks()
+    # 3) 2차 조건 필터링 (500세대 이상)
+    apt_meta = resolve_households(candidates, lawd_codes, gu_map)
+    filtered_candidates = {}
+    dropped_small = 0
+    unknown_count = 0
+
+    for cid, trades in candidates.items():
+        hh = apt_meta.get(cid, {}).get("households", 0)
+        if hh >= MIN_HOUSEHOLDS:
+            filtered_candidates[cid] = trades
+        elif 0 < hh < MIN_HOUSEHOLDS:
+            dropped_small += 1
+        else:
+            unknown_count += 1
+            if KEEP_UNKNOWN_HOUSEHOLDS:
+                filtered_candidates[cid] = trades
+
+    print(
+        f"[3/4] 500세대 필터 결과: 통과 {len(filtered_candidates)}개 "
+        f"(500세대 미만 제외 {dropped_small}개 / 미매칭 {unknown_count}개)"
+    )
+
+    # 4) peaks.json 연동 (역대 최고가)
+    peaks = load_json(PEAKS_FILE)
     peaks_changed = False
 
-    missing_cids = [cid for cid in candidates if cid not in peaks]
+    missing_cids = [cid for cid in filtered_candidates if cid not in peaks]
     if missing_cids:
-        missing_codes = sorted({candidates[cid][0]["lawd_cd"] for cid in missing_cids})
-        print(f"[3/3] 역대 최고가 미등록 {len(missing_cids)}개 단지 -> {len(missing_codes)}개 지역구 과거 조회 시작")
+        missing_codes = sorted({filtered_candidates[cid][0]["lawd_cd"] for cid in missing_cids})
+        print(f"[4/4] 역대 최고가 미등록 {len(missing_cids)}개 단지 -> {len(missing_codes)}개 지역구 과거 조회 시작")
         all_months = get_months_since(PEAK_START_YEAR, 1)
 
         hist_cache = {}
@@ -241,9 +473,7 @@ def collect_data():
             for fut in as_completed(futures):
                 code, trades = fut.result()
                 hist_cache[code] = trades
-                print(f"  - {gu_map[code]}({code}) 과거 조회 완료: {len(trades)}건")
 
-        # 지역구별·단지별 20평대 최고가 계산
         hist_grouped = defaultdict(list)
         for code, trades in hist_cache.items():
             for t in trades:
@@ -252,7 +482,7 @@ def collect_data():
                     hist_grouped[cid].append(t)
 
         for cid in missing_cids:
-            h_trades = hist_grouped.get(cid, candidates[cid])
+            h_trades = hist_grouped.get(cid, filtered_candidates[cid])
             peak_item = max(h_trades, key=lambda x: x["price_eok"])
             peaks[cid] = {
                 "peakPrice": peak_item["price_eok"],
@@ -261,11 +491,11 @@ def collect_data():
             }
             peaks_changed = True
     else:
-        print("[3/3] 모든 단지가 peaks.json에 이미 등록되어 있습니다.")
+        print("[4/4] 모든 단지가 peaks.json에 이미 등록되어 있습니다.")
 
-    # 4) 최종 data.json 생성 (하락률 높은순 정렬)
+    # 최종 data.json 생성 (하락률 높은순 정렬)
     results = []
-    for cid, trades in candidates.items():
+    for cid, trades in filtered_candidates.items():
         latest = trades[0]
         recent_peak = max(trades, key=lambda x: x["price_eok"])
 
@@ -283,6 +513,9 @@ def collect_data():
             }
             peaks_changed = True
 
+        hh = apt_meta.get(cid, {}).get("households", 0)
+        hh_label = f"{hh}세대" if hh > 0 else "세대수 미확인"
+
         pyeong = round(latest["area"] / 2.48)
         complex_no = NAVER_COMPLEX_MAP.get(cid, "")
         drop_rate = ((latest["price_eok"] - peak_price) / peak_price * 100) if peak_price else 0
@@ -290,7 +523,7 @@ def collect_data():
         results.append({
             "gu": gu_map[latest["lawd_cd"]],
             "dong": latest["umd_nm"],
-            "name": f"{latest['apt_nm']} ({latest['build_year']}년식 · {len(trades)}건)",
+            "name": f"{latest['apt_nm']} ({latest['build_year']}년 · {hh_label} · {len(trades)}건)",
             "areaType": "20평대",
             "areaPyeong": pyeong,
             "peakPrice": peak_price,
@@ -308,7 +541,7 @@ def collect_data():
         item.pop("_dropRate", None)
 
     if peaks_changed:
-        save_peaks(peaks)
+        save_json(PEAKS_FILE, peaks)
         print(f"[저장 완료] {PEAKS_FILE} (누적 {len(peaks)}개 단지)")
 
     return results
@@ -317,8 +550,7 @@ def collect_data():
 def main():
     items = collect_data()
     if items:
-        with open(DATA_FILE, "w", encoding="utf-8") as f:
-            json.dump(items, f, ensure_ascii=False, indent=2)
+        save_json(DATA_FILE, items)
         print(f"[{TODAY}] 총 {len(items)}개 단지 저장 완료 -> {DATA_FILE}")
     else:
         print("조건에 맞는 단지가 없어 기존 data.json을 유지합니다.")
