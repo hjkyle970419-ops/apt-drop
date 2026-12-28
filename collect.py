@@ -21,16 +21,15 @@ TRADE_API_URLS = [
 
 # 2) 공동주택 단지목록 API (시군구별 -> kaptCode, kaptName)
 APT_LIST_URLS = [
-    "http://apis.data.go.kr/1613000/AptListService3/getSigunguAptList3",
-    "http://apis.data.go.kr/1613000/AptListService2/getSigunguAptList",
     "https://apis.data.go.kr/1613000/AptListService3/getSigunguAptList3",
+    "http://apis.data.go.kr/1613000/AptListService3/getSigunguAptList3",
 ]
 
 # 3) 공동주택 기본정보 API (kaptCode -> kaptdaCnt 세대수)
 APT_INFO_URLS = [
-    "http://apis.data.go.kr/1613000/AptBasisInfoServiceV4/getAphusBassInfoV4",
-    "http://apis.data.go.kr/1613000/AptBasisInfoServiceV3/getAphusBassInfoV3",
     "https://apis.data.go.kr/1613000/AptBasisInfoServiceV4/getAphusBassInfoV4",
+    "http://apis.data.go.kr/1613000/AptBasisInfoServiceV4/getAphusBassInfoV4",
+    "https://apis.data.go.kr/1613000/AptBasisInfoServiceV3/getAphusBassInfoV3",
 ]
 
 HEADERS = {
@@ -112,14 +111,18 @@ def fetch_xml_with_fallback(urls: list[str], params: dict, timeout: int = 10):
         for _ in range(2):
             try:
                 res = requests.get(url, params=params, headers=HEADERS, timeout=timeout)
-                if res.status_code == 404:
-                    last_err = f"404 Not Found ({url})"
-                    break
-                res.raise_for_status()
+                if res.status_code != 200:
+                    last_err = f"HTTP {res.status_code} ({url}) -> {res.text[:120]}"
+                    if res.status_code == 404:
+                        break
+                    time.sleep(0.3)
+                    continue
                 return res
             except Exception as e:
-                last_err = e
+                last_err = f"{e} ({url})"
                 time.sleep(0.3)
+    if last_err:
+        print(f"    [상세 오류] {last_err}")
     return None
 
 
@@ -278,7 +281,6 @@ def resolve_households(candidates: dict, lawd_codes: list[str], gu_map: dict):
     apt_meta = load_json(META_FILE)
     meta_changed = False
 
-    # 캐시에 없는 후보가 속한 지역구만 공동주택 목록 조회
     need_cids = [cid for cid in candidates if cid not in apt_meta]
     if not need_cids:
         print("[세대수 확인] 모든 후보 단지가 apt_meta.json 캐시에 있습니다.")
@@ -295,7 +297,6 @@ def resolve_households(candidates: dict, lawd_codes: list[str], gu_map: dict):
             apt_list_map[code] = items
             print(f"  - {gu_map[code]}({code}) 공동주택 목록: {len(items)}개")
 
-    # 후보 단지와 kaptCode 매칭
     to_fetch_kapt = {}
     for cid in need_cids:
         t0 = candidates[cid][0]
@@ -329,7 +330,6 @@ def resolve_households(candidates: dict, lawd_codes: list[str], gu_map: dict):
         else:
             print(f"  [세대수 미매칭] {gu_map[code]} {t0['umd_nm']} {t0['apt_nm']}")
 
-    # 매칭된 단지들의 세대수 병렬 조회
     if to_fetch_kapt:
         print(f"  -> 매칭 성공 {len(to_fetch_kapt)}개 단지 세대수 조회 중...")
         with ThreadPoolExecutor(max_workers=6) as executor:
