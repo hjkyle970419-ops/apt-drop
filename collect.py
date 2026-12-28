@@ -257,20 +257,24 @@ def fetch_households_by_kapt(kapt_code: str):
         return 0
 
     text = res.text.strip()
+    val = ""
     if text.startswith("{"):
         try:
             item = res.json().get("response", {}).get("body", {}).get("item", {})
             val = str(item.get("kaptdaCnt", "")).strip()
-            return int(val) if val.isdigit() else 0
         except Exception:
             return 0
     else:
         try:
             root = ET.fromstring(text)
             val = (root.findtext(".//kaptdaCnt") or "").strip()
-            return int(val) if val.isdigit() else 0
         except Exception:
             return 0
+
+    try:
+        return int(float(val))
+    except (ValueError, TypeError):
+        return 0
 
 
 def resolve_households(candidates: dict, lawd_codes: list[str], gu_map: dict):
