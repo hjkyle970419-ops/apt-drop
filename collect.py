@@ -21,8 +21,8 @@ TRADE_API_URLS = [
 
 # 2) 공동주택 단지목록 API (시군구별 -> kaptCode, kaptName)
 APT_LIST_URLS = [
-    "https://apis.data.go.kr/1613000/AptListService3/getSigunguAptList3",
-    "http://apis.data.go.kr/1613000/AptListService3/getSigunguAptList3",
+    "https://apis.data.go.kr/1613000/AptListService4/getSigunguAptList4",
+    "http://apis.data.go.kr/1613000/AptListService4/getSigunguAptList4",
 ]
 
 # 3) 공동주택 기본정보 API (kaptCode -> kaptdaCnt 세대수)
